@@ -1,0 +1,629 @@
+-- Fox · Pistol Duels v7 (PDTeam: enemy/teammate/neutral, grey ESP in lobby)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = Workspace.CurrentCamera
+
+local Connections = {}
+local function track(conn) table.insert(Connections, conn); return conn end
+
+local Config = {
+    SilentAim = true,
+    ESP = true,
+    AlwaysAim = false,
+    FOV = 150,
+    AimPart = "Head",
+    WallCheck = false,
+    TeamCheck = true,
+    AimLerp = 0.12,
+    ESPColor = Color3.fromRGB(255, 80, 80),
+    ESPTeamColor = Color3.fromRGB(80, 160, 255),
+    ESPNeutralColor = Color3.fromRGB(160, 160, 160),
+    RescanInterval = 0.5,
+
+    TriggerBot = true,
+    TriggerDelay = 0.03,
+    TriggerHold = 0.02,
+    TriggerFOV = 150,
+    TriggerUseFullFov = true,
+    HitChance = 100,
+
+    AutoBhop = true,
+    BhopKey = Enum.KeyCode.C,
+    BhopJumpHold = 0.02,
+}
+
+local espObjects = {}
+local lastTrigger = 0
+local bhopInProgress = false
+local wasInAir = false
+
+-- ================= TEAM =================
+local function getTeamState(plr)
+    if plr == player then return "teammate" end
+    local myTeam = player:GetAttribute("PDTeam")
+    local plrTeam = plr:GetAttribute("PDTeam")
+    if plrTeam == nil then return "neutral" end
+    if myTeam ~= nil and myTeam == plrTeam then return "teammate" end
+    return "enemy"
+end
+
+-- ================= ESP =================
+local function createESP(playerObj)
+    if playerObj == player then return end
+    local char = playerObj.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local head = char:FindFirstChild("Head")
+    if not hrp or not head then return end
+    if espObjects[playerObj] and espObjects[playerObj].billboard and espObjects[playerObj].billboard.Parent then return end
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "FoxESP_" .. playerObj.Name
+    billboard.Adornee = head
+    billboard.Size = UDim2.fromOffset(160, 60)
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 1000
+    billboard.Parent = head
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Config.ESPColor
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.TextStrokeTransparency = 0.3
+    label.Text = playerObj.Name .. "\n[0%]"
+    label.Parent = billboard
+
+    local box = Instance.new("BoxHandleAdornment")
+    box.Name = "FoxBox_" .. playerObj.Name
+    box.Adornee = hrp
+    box.AlwaysOnTop = true
+    box.ZIndex = 5
+    box.Size = Vector3.new(4, 5, 4)
+    box.Color3 = Config.ESPColor
+    box.Transparency = 0.55
+    box.Parent = hrp
+
+    espObjects[playerObj] = {billboard = billboard, label = label, box = box}
+end
+
+local function removeESP(playerObj)
+    local obj = espObjects[playerObj]
+    if obj then
+        if obj.billboard and obj.billboard.Parent then obj.billboard:Destroy() end
+        if obj.box and obj.box.Parent then obj.box:Destroy() end
+        espObjects[playerObj] = nil
+    end
+end
+
+local function clearAllESP()
+    for plr, _ in pairs(espObjects) do removeESP(plr) end
+end
+
+local function updateESP()
+    if not Config.ESP then clearAllESP(); return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player then
+            local char = plr.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    if not espObjects[plr] then createESP(plr) end
+                    local obj = espObjects[plr]
+                    if obj then
+                        obj.label.Text = string.format("%s\n[%d%%]", plr.Name, math.floor(hum.Health / hum.MaxHealth * 100))
+                        local state = Config.TeamCheck and getTeamState(plr) or "enemy"
+                        local color
+                        if state == "teammate" then color = Config.ESPTeamColor
+                        elseif state == "neutral" then color = Config.ESPNeutralColor
+                        else color = Config.ESPColor end
+                        obj.label.TextColor3 = color
+                        obj.box.Color3 = color
+                    end
+                else
+                    removeESP(plr)
+                end
+            else
+                removeESP(plr)
+            end
+        end
+    end
+end
+
+-- ================= AIM =================
+local function isVisible(targetHead, origin)
+    if not Config.WallCheck then return true end
+    if not targetHead or not targetHead.Parent or not origin then return false end
+    local filter = {}
+    if player.Character then table.insert(filter, player.Character) end
+    if targetHead.Parent then table.insert(filter, targetHead.Parent) end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = filter
+    local ok, res = pcall(function() return Workspace:Raycast(origin, targetHead.Position - origin, params) end)
+    if not ok then return false end
+    return res == nil
+end
+
+local function getBestTarget()
+    local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+    local best, bestDist = nil, math.huge
+    local camPos = camera.CFrame.Position
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player then
+            local state = Config.TeamCheck and getTeamState(plr) or "enemy"
+            if state == "enemy" then
+                local char = plr.Character
+                if char then
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    local part = char:FindFirstChild(Config.AimPart) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+                    if hum and hum.Health > 0 and part and part.Parent and camPos then
+                        local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                        if onScreen then
+                            local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                            if dist <= Config.FOV and dist < bestDist then
+                                if isVisible(part, camPos) then
+                                    bestDist = dist
+                                    best = {plr = plr, part = part, hum = hum}
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function getTriggerTarget()
+    local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+    local best, bestDist = nil, math.huge
+    local camPos = camera.CFrame.Position
+    local trigFov = Config.TriggerUseFullFov and Config.TriggerFOV or math.max(10, Config.TriggerFOV * 0.25)
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player then
+            local state = Config.TeamCheck and getTeamState(plr) or "enemy"
+            if state == "enemy" then
+                local char = plr.Character
+                if char then
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    local part = char:FindFirstChild(Config.AimPart) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+                    if hum and hum.Health > 0 and part and part.Parent and camPos then
+                        local screenPos, onScreen = camera:WorldToViewportPoint(part.Position)
+                        if onScreen then
+                            local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+                            if dist <= trigFov and dist < bestDist then
+                                if isVisible(part, camPos) then
+                                    bestDist = dist
+                                    best = {plr = plr, part = part, hum = hum}
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function doTrigger()
+    if os.clock() - lastTrigger < Config.TriggerDelay then return end
+    if math.random(1, 100) > Config.HitChance then return end
+    lastTrigger = os.clock()
+    VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
+    task.wait(Config.TriggerHold)
+    VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
+end
+
+-- ================= BHOP =================
+local function isSpaceDown()
+    return UserInputService:IsKeyDown(Enum.KeyCode.Space)
+end
+
+local function doBhopOnLand()
+    if bhopInProgress then return end
+    if not Config.AutoBhop then return end
+    if not isSpaceDown() then return end
+
+    bhopInProgress = true
+    VirtualInputManager:SendKeyEvent(true, Config.BhopKey, false, game)
+    task.wait(0.03)
+    VirtualInputManager:SendKeyEvent(false, Config.BhopKey, false, game)
+    task.wait(0.05)
+    bhopInProgress = false
+end
+
+local function hookBhop(hum)
+    if not hum then return end
+    track(RunService.Heartbeat:Connect(function()
+        if not Config.AutoBhop then return end
+        if not player.Character then return end
+        local h = player.Character:FindFirstChildOfClass("Humanoid")
+        if not h then return end
+        local inAir = (h.FloorMaterial == Enum.Material.Air)
+        if wasInAir and not inAir then doBhopOnLand() end
+        wasInAir = inAir
+    end))
+    track(hum.StateChanged:Connect(function(old, new)
+        if not Config.AutoBhop then return end
+        if new == Enum.HumanoidStateType.Landed then doBhopOnLand() end
+    end))
+end
+
+-- ================= MAIN LOOP =================
+track(RunService.RenderStepped:Connect(function()
+    updateESP()
+
+    if Config.SilentAim and (Config.AlwaysAim or UserInputService:IsKeyDown(Enum.KeyCode.E)) then
+        local target = getBestTarget()
+        if target and target.part then
+            local camPos = camera.CFrame.Position
+            local desired = CFrame.new(camPos, target.part.Position)
+            camera.CFrame = camera.CFrame:Lerp(desired, Config.AimLerp)
+        end
+    end
+
+    if Config.TriggerBot then
+        local t = getTriggerTarget()
+        if t then doTrigger() end
+    end
+end))
+
+-- ================= GUI =================
+local function getTopParent()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then return hui end
+    end
+    return playerGui
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "FoxPistolDuelsGUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.DisplayOrder = 2147483647
+pcall(function() gui.Parent = getTopParent() end)
+if not gui.Parent then gui.Parent = playerGui end
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(340, 620)
+main.Position = UDim2.fromScale(0.04, 0.06)
+main.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.ZIndex = 1000
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = Color3.fromRGB(60, 60, 75)
+mainStroke.Thickness = 1
+mainStroke.Parent = main
+
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 38)
+titleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+titleBar.BorderSizePixel = 0
+titleBar.ZIndex = 1001
+titleBar.Parent = main
+Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 12)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -180, 1, 0)
+title.Position = UDim2.fromOffset(14, 0)
+title.BackgroundTransparency = 1
+title.Text = "Fox · Pistol Duels v7"
+title.TextColor3 = Color3.fromRGB(255, 120, 50)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.ZIndex = 1002
+title.Parent = titleBar
+
+local unloadBtn = Instance.new("TextButton")
+unloadBtn.Size = UDim2.fromOffset(70, 28)
+unloadBtn.Position = UDim2.new(1, -116, 0, 5)
+unloadBtn.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+unloadBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
+unloadBtn.Text = "Unload"
+unloadBtn.Font = Enum.Font.GothamBold
+unloadBtn.TextSize = 11
+unloadBtn.ZIndex = 1002
+unloadBtn.Parent = titleBar
+Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
+
+local collapseBtn = Instance.new("TextButton")
+collapseBtn.Size = UDim2.fromOffset(28, 28)
+collapseBtn.Position = UDim2.new(1, -36, 0, 5)
+collapseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+collapseBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+collapseBtn.Text = "–"
+collapseBtn.Font = Enum.Font.GothamBold
+collapseBtn.TextSize = 14
+collapseBtn.ZIndex = 1002
+collapseBtn.Parent = titleBar
+Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 6)
+
+local body = Instance.new("Frame")
+body.Name = "Body"
+body.Size = UDim2.new(1, -20, 1, -50)
+body.Position = UDim2.fromOffset(10, 44)
+body.BackgroundTransparency = 1
+body.ZIndex = 1001
+body.Parent = main
+
+local function makeCheck(labelText, posY, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 26)
+    row.Position = UDim2.fromOffset(0, posY)
+    row.BackgroundTransparency = 1
+    row.ZIndex = 1002
+    row.Parent = body
+
+    local box = Instance.new("TextButton")
+    box.Size = UDim2.fromOffset(18, 18)
+    box.Position = UDim2.fromOffset(0, 4)
+    box.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+    box.TextColor3 = Color3.fromRGB(255, 255, 255)
+    box.Text = ""
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 12
+    box.ZIndex = 1003
+    box.Parent = row
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -28, 1, 0)
+    lbl.Position = UDim2.fromOffset(26, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(220, 220, 230)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 1003
+    lbl.Parent = row
+
+    local function refresh()
+        local on = getter()
+        box.Text = on and "✓" or ""
+        box.BackgroundColor3 = on and Color3.fromRGB(120, 200, 120) or Color3.fromRGB(45, 45, 58)
+    end
+    box.MouseButton1Click:Connect(function()
+        setter(not getter())
+        refresh()
+    end)
+    refresh()
+    return refresh
+end
+
+makeCheck("Silent Aim", 0, function() return Config.SilentAim end, function(v) Config.SilentAim = v end)
+makeCheck("ESP", 26, function() return Config.ESP end, function(v) Config.ESP = v; if not v then clearAllESP() end end)
+makeCheck("Always Aim (без E)", 52, function() return Config.AlwaysAim end, function(v) Config.AlwaysAim = v end)
+makeCheck("Wall Check", 78, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
+makeCheck("Team Check (PDTeam)", 104, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
+makeCheck("TriggerBot", 130, function() return Config.TriggerBot end, function(v) Config.TriggerBot = v end)
+makeCheck("Trigger Spread (full FOV)", 156, function() return Config.TriggerUseFullFov end, function(v) Config.TriggerUseFullFov = v end)
+makeCheck("Bhop (hold Space + C)", 182, function() return Config.AutoBhop end, function(v) Config.AutoBhop = v end)
+
+local function makeSlider(labelText, posY, minV, maxV, getter, setter, fmt)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 16)
+    lbl.Position = UDim2.fromOffset(0, posY)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = fmt(getter())
+    lbl.TextColor3 = Color3.fromRGB(180, 180, 190)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 11
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.ZIndex = 1002
+    lbl.Parent = body
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, 0, 0, 6)
+    bar.Position = UDim2.fromOffset(0, posY + 18)
+    bar.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+    bar.BorderSizePixel = 0
+    bar.ZIndex = 1002
+    bar.Parent = body
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 3)
+
+    local fill = Instance.new("Frame")
+    local rel0 = math.clamp((getter() - minV) / (maxV - minV), 0, 1)
+    fill.Size = UDim2.new(rel0, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(255, 120, 50)
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 1003
+    fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 3)
+
+    local knob = Instance.new("TextButton")
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.Position = UDim2.new(rel0, -7, 0, -4)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.Text = ""
+    knob.ZIndex = 1004
+    knob.Parent = bar
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function update(x)
+        local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+        local val = minV + rel * (maxV - minV)
+        setter(val)
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        knob.Position = UDim2.new(rel, -7, 0, -4)
+        lbl.Text = fmt(val)
+    end
+
+    knob.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+        end
+    end)
+    track(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update(input.Position.X)
+        end
+    end))
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            update(input.Position.X)
+        end
+    end)
+end
+
+makeSlider("FOV", 212, 30, 500, function() return Config.FOV end, function(v) Config.FOV = math.floor(v) end, function(v) return "FOV: " .. math.floor(v) end)
+makeSlider("Aim Smooth", 252, 0.02, 1.0, function() return Config.AimLerp end, function(v) Config.AimLerp = v end, function(v) return string.format("Aim Smooth: %.2f", v) end)
+makeSlider("Trigger FOV", 292, 10, 500, function() return Config.TriggerFOV end, function(v) Config.TriggerFOV = math.floor(v) end, function(v) return "Trigger FOV: " .. math.floor(v) end)
+makeSlider("Hit Chance", 332, 15, 100, function() return Config.HitChance end, function(v) Config.HitChance = math.floor(v) end, function(v) return "Hit Chance: " .. math.floor(v) .. "%" end)
+makeSlider("Trigger Delay", 372, 0.01, 0.50, function() return Config.TriggerDelay end, function(v) Config.TriggerDelay = v end, function(v) return string.format("Trigger Delay: %.2f", v) end)
+
+-- Aim Part
+local partLabel = Instance.new("TextLabel")
+partLabel.Size = UDim2.new(1, 0, 0, 16)
+partLabel.Position = UDim2.fromOffset(0, 414)
+partLabel.BackgroundTransparency = 1
+partLabel.Text = "Aim Part: " .. Config.AimPart
+partLabel.TextColor3 = Color3.fromRGB(180, 180, 190)
+partLabel.Font = Enum.Font.Gotham
+partLabel.TextSize = 11
+partLabel.TextXAlignment = Enum.TextXAlignment.Left
+partLabel.ZIndex = 1002
+partLabel.Parent = body
+
+local partBtn = Instance.new("TextButton")
+partBtn.Size = UDim2.new(1, 0, 0, 26)
+partBtn.Position = UDim2.fromOffset(0, 432)
+partBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+partBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+partBtn.Font = Enum.Font.GothamBold
+partBtn.TextSize = 12
+partBtn.Text = Config.AimPart
+partBtn.ZIndex = 1003
+partBtn.Parent = body
+Instance.new("UICorner", partBtn).CornerRadius = UDim.new(0, 6)
+partBtn.MouseButton1Click:Connect(function()
+    Config.AimPart = (Config.AimPart == "Head") and "HumanoidRootPart" or "Head"
+    partBtn.Text = Config.AimPart
+    partLabel.Text = "Aim Part: " .. Config.AimPart
+end)
+
+local hint = Instance.new("TextLabel")
+hint.Size = UDim2.new(1, 0, 0, 36)
+hint.Position = UDim2.fromOffset(0, 468)
+hint.BackgroundTransparency = 1
+hint.Text = "PDTeam: enemy red / mate blue / lobby grey\nTrigger Spread · HitChance 15–100% · Bhop = hold Space"
+hint.TextColor3 = Color3.fromRGB(140, 140, 150)
+hint.Font = Enum.Font.Gotham
+hint.TextSize = 10
+hint.TextWrapped = true
+hint.TextXAlignment = Enum.TextXAlignment.Left
+hint.ZIndex = 1002
+hint.Parent = body
+
+collapseBtn.MouseButton1Click:Connect(function()
+    body.Visible = not body.Visible
+    main.Size = body.Visible and UDim2.fromOffset(340, 620) or UDim2.fromOffset(340, 40)
+    collapseBtn.Text = body.Visible and "–" or "+"
+end)
+
+-- ================= Unload =================
+unloadBtn.MouseButton1Click:Connect(function()
+    pcall(clearAllESP)
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    table.clear(Connections)
+    Config.SilentAim = false
+    Config.ESP = false
+    Config.TriggerBot = false
+    Config.AutoBhop = false
+    pcall(function() gui:Destroy() end)
+    print("[Fox] unloaded")
+end)
+
+-- ================= ESP rescan + hooks =================
+local function hookPlayerESP(plr)
+    if plr == player then return end
+    track(plr.CharacterAdded:Connect(function()
+        task.wait(0.3)
+        if Config.ESP then createESP(plr) end
+    end))
+    if plr.Character and Config.ESP then createESP(plr) end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do hookPlayerESP(plr) end
+track(Players.PlayerAdded:Connect(hookPlayerESP))
+track(Players.PlayerRemoving:Connect(removeESP))
+track(player.CharacterAdded:Connect(function()
+    task.wait(1)
+    clearAllESP()
+    task.wait(1)
+    if Config.ESP then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player then createESP(plr) end
+        end
+    end
+    task.wait(0.3)
+    local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hookBhop(hum) end
+end))
+
+if player.Character then
+    local hum = player.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hookBhop(hum) end
+end
+
+task.spawn(function()
+    while gui and gui.Parent do
+        task.wait(Config.RescanInterval)
+        if Config.ESP then
+            updateESP()
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= player and not espObjects[plr] then
+                    createESP(plr)
+                end
+            end
+        end
+    end
+end)
+
+track(UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        Config.SilentAim = not Config.SilentAim
+        Config.ESP = Config.SilentAim
+        print("[Fox] SilentAim/ESP:", Config.SilentAim and "ON" or "OFF")
+    end
+end))
+
+task.spawn(function()
+    task.wait(2)
+    if Config.ESP then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player then createESP(plr) end
+        end
+    end
+end)
+
+print("[Fox] Pistol Duels v7 loaded (PDTeam: enemy/teammate/neutral).")
