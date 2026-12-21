@@ -1,5 +1,3 @@
-print("Sorry guys, but probably after the v8 update I'll add a key system.")
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
