@@ -1,3 +1,5 @@
+print("Sorry guys, but probably after the v8 update I'll add a key system.")
+
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
@@ -34,14 +36,13 @@ local Config = {
 
     ESP = true,
     Chams = true,
-    ESPBox = true,
     ESPName = true,
     ESPHealth = true,
     ESPTracer = true,
     ESPColor = Color3.fromRGB(255, 80, 80),
     ESPTeamColor = Color3.fromRGB(80, 160, 255),
     ESPNeutralColor = Color3.fromRGB(160, 160, 160),
-    RescanInterval = 0.5,
+    RescanInterval = 0.25,
 }
 
 local espObjects = {}
@@ -58,14 +59,50 @@ local function getTeamState(plr)
     return "enemy"
 end
 
+local function isAlive(plr)
+    if plr == player then return false end
+    local char = plr.Character
+    if not char then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    if hum.Health <= 0 then return false end
+    return true
+end
+
+local function removeESPObject(obj)
+    if obj.billboard and obj.billboard.Parent then obj.billboard:Destroy() end
+    if obj.highlight and obj.highlight.Parent then obj.highlight:Destroy() end
+    if obj.tracer and obj.tracer.Parent then obj.tracer:Destroy() end
+end
+
+local function removeESP(playerObj)
+    local obj = espObjects[playerObj]
+    if obj then
+        removeESPObject(obj)
+        espObjects[playerObj] = nil
+    end
+end
+
+local function clearAllESP()
+    for plr, _ in pairs(espObjects) do removeESP(plr) end
+end
+
 local function createESP(playerObj)
     if playerObj == player then return end
+    if espObjects[playerObj] then
+        local existing = espObjects[playerObj]
+        if existing.billboard and existing.billboard.Parent then
+            return
+        else
+            removeESPObject(existing)
+            espObjects[playerObj] = nil
+        end
+    end
     local char = playerObj.Character
     if not char then return end
     local hrp = char:FindFirstChild("HumanoidRootPart")
     local head = char:FindFirstChild("Head")
     if not hrp or not head then return end
-    if espObjects[playerObj] and espObjects[playerObj].billboard and espObjects[playerObj].billboard.Parent then return end
 
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "FoxESP_" .. playerObj.Name
@@ -73,7 +110,7 @@ local function createESP(playerObj)
     billboard.Size = UDim2.fromOffset(160, 50)
     billboard.StudsOffset = Vector3.new(0, 3.2, 0)
     billboard.AlwaysOnTop = true
-    billboard.MaxDistance = 1000
+    billboard.MaxDistance = 2000
     billboard.Parent = head
 
     local label = Instance.new("TextLabel")
@@ -85,16 +122,6 @@ local function createESP(playerObj)
     label.TextStrokeTransparency = 0.3
     label.Text = playerObj.Name
     label.Parent = billboard
-
-    local box = Instance.new("BoxHandleAdornment")
-    box.Name = "FoxBox_" .. playerObj.Name
-    box.Adornee = hrp
-    box.AlwaysOnTop = true
-    box.ZIndex = 5
-    box.Size = Vector3.new(4, 5.2, 4)
-    box.Color3 = Config.ESPColor
-    box.Transparency = 0.55
-    box.Parent = hrp
 
     local highlight = Instance.new("Highlight")
     highlight.Name = "FoxChams_" .. playerObj.Name
@@ -116,45 +143,34 @@ local function createESP(playerObj)
     tracer.Length = 1
     tracer.Parent = hrp
 
-    espObjects[playerObj] = {billboard = billboard, label = label, box = box, highlight = highlight, tracer = tracer}
-end
-
-local function removeESP(playerObj)
-    local obj = espObjects[playerObj]
-    if obj then
-        if obj.billboard and obj.billboard.Parent then obj.billboard:Destroy() end
-        if obj.box and obj.box.Parent then obj.box:Destroy() end
-        if obj.highlight and obj.highlight.Parent then obj.highlight:Destroy() end
-        if obj.tracer and obj.tracer.Parent then obj.tracer:Destroy() end
-        espObjects[playerObj] = nil
-    end
-end
-
-local function clearAllESP()
-    for plr, _ in pairs(espObjects) do removeESP(plr) end
+    espObjects[playerObj] = {billboard = billboard, label = label, highlight = highlight, tracer = tracer}
 end
 
 local function updateESP()
     if not Config.ESP and not Config.Chams then clearAllESP(); return end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= player then
-            local char = plr.Character
-            if char then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                if hum and hum.Health > 0 then
-                    if not espObjects[plr] then createESP(plr) end
-                    local obj = espObjects[plr]
-                    if obj then
+            if isAlive(plr) then
+                if not espObjects[plr] then createESP(plr) end
+                local obj = espObjects[plr]
+                if obj then
+                    local char = plr.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    if not hum or not obj.billboard or not obj.billboard.Parent then
+                        removeESP(plr)
+                    else
                         local state = Config.TeamCheck and getTeamState(plr) or "enemy"
                         local color
                         if state == "teammate" then color = Config.ESPTeamColor
                         elseif state == "neutral" then color = Config.ESPNeutralColor
                         else color = Config.ESPColor end
 
-                        obj.label.Text = string.format("%s\n[%d%%]", plr.Name, math.floor(hum.Health / hum.MaxHealth * 100))
+                        local hp = 0
+                        if hum.MaxHealth > 0 then
+                            hp = math.floor(hum.Health / hum.MaxHealth * 100)
+                        end
+                        obj.label.Text = string.format("%s\n[%d%%]", plr.Name, hp)
                         obj.label.TextColor3 = color
-                        obj.box.Visible = Config.ESPBox
-                        obj.box.Color3 = color
                         if obj.highlight then
                             obj.highlight.Enabled = Config.Chams
                             obj.highlight.FillColor = color
@@ -164,8 +180,6 @@ local function updateESP()
                             obj.tracer.Color3 = color
                         end
                     end
-                else
-                    removeESP(plr)
                 end
             else
                 removeESP(plr)
@@ -196,7 +210,7 @@ local function getBestTarget()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= player then
             local state = Config.TeamCheck and getTeamState(plr) or "enemy"
-            if state == "enemy" then
+            if state == "enemy" and isAlive(plr) then
                 local char = plr.Character
                 if char then
                     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -229,7 +243,7 @@ local function getTriggerTarget()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= player then
             local state = Config.TeamCheck and getTeamState(plr) or "enemy"
-            if state == "enemy" then
+            if state == "enemy" and isAlive(plr) then
                 local char = plr.Character
                 if char then
                     local hum = char:FindFirstChildOfClass("Humanoid")
@@ -633,9 +647,8 @@ makeSlider(aimPage, "Hit Chance", 360, 15, 100, function() return Config.HitChan
 
 makeToggle(visualPage, "ESP", 0, function() return Config.ESP end, function(v) Config.ESP = v; if not v then clearAllESP() end end)
 makeToggle(visualPage, "Chams (Highlight)", 36, function() return Config.Chams end, function(v) Config.Chams = v end)
-makeToggle(visualPage, "Box", 72, function() return Config.ESPBox end, function(v) Config.ESPBox = v end)
-makeToggle(visualPage, "Name + HP", 108, function() return Config.ESPName end, function(v) Config.ESPName = v end)
-makeToggle(visualPage, "Tracer", 144, function() return Config.ESPTracer end, function(v) Config.ESPTracer = v end)
+makeToggle(visualPage, "Name + HP", 72, function() return Config.ESPName end, function(v) Config.ESPName = v end)
+makeToggle(visualPage, "Tracer", 108, function() return Config.ESPTracer end, function(v) Config.ESPTracer = v end)
 
 makeToggle(miscPage, "Bhop (hold Space + C)", 0, function() return Config.AutoBhop end, function(v) Config.AutoBhop = v end)
 makeSlider(miscPage, "Trigger Delay", 44, 0.01, 0.50, function() return Config.TriggerDelay end, function(v) Config.TriggerDelay = v end, function(v) return string.format("Trigger Delay: %.2f", v) end)
@@ -725,6 +738,7 @@ end)
 local function hookPlayerESP(plr)
     if plr == player then return end
     track(plr.CharacterAdded:Connect(function()
+        removeESP(plr)
         task.wait(0.3)
         if Config.ESP or Config.Chams then createESP(plr) end
     end))
@@ -735,9 +749,11 @@ for _, plr in ipairs(Players:GetPlayers()) do hookPlayerESP(plr) end
 track(Players.PlayerAdded:Connect(hookPlayerESP))
 track(Players.PlayerRemoving:Connect(removeESP))
 track(player.CharacterAdded:Connect(function()
-    task.wait(1)
-    clearAllESP()
-    task.wait(1)
+    task.wait(0.5)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        removeESP(plr)
+    end
+    task.wait(0.5)
     if Config.ESP or Config.Chams then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= player then createESP(plr) end
@@ -759,7 +775,7 @@ task.spawn(function()
         if Config.ESP or Config.Chams then
             updateESP()
             for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= player and not espObjects[plr] then
+                if plr ~= player and not espObjects[plr] and isAlive(plr) then
                     createESP(plr)
                 end
             end
@@ -780,9 +796,9 @@ task.spawn(function()
     task.wait(2)
     if Config.ESP or Config.Chams then
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= player then createESP(plr) end
+            if plr ~= player and isAlive(plr) then createESP(plr) end
         end
     end
 end)
 
-print("[Fox] Pistol Duels v8 loaded.")
+print("[Fox] Pistol Duels v8.3.5 loaded.")
