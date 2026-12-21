@@ -801,4 +801,4 @@ task.spawn(function()
     end
 end)
 
-print("[Fox] Pistol Duels v8.3.5 loaded.")
+print("[Fox] Pistol Duels v8 loaded.")
