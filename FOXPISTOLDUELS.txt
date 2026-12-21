@@ -1,8 +1,8 @@
--- Fox · Pistol Duels v7 (PDTeam: enemy/teammate/neutral, grey ESP in lobby)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
@@ -14,17 +14,12 @@ local function track(conn) table.insert(Connections, conn); return conn end
 
 local Config = {
     SilentAim = true,
-    ESP = true,
     AlwaysAim = false,
     FOV = 150,
+    AimLerp = 0.12,
     AimPart = "Head",
     WallCheck = false,
     TeamCheck = true,
-    AimLerp = 0.12,
-    ESPColor = Color3.fromRGB(255, 80, 80),
-    ESPTeamColor = Color3.fromRGB(80, 160, 255),
-    ESPNeutralColor = Color3.fromRGB(160, 160, 160),
-    RescanInterval = 0.5,
 
     TriggerBot = true,
     TriggerDelay = 0.03,
@@ -36,6 +31,17 @@ local Config = {
     AutoBhop = true,
     BhopKey = Enum.KeyCode.C,
     BhopJumpHold = 0.02,
+
+    ESP = true,
+    Chams = true,
+    ESPBox = true,
+    ESPName = true,
+    ESPHealth = true,
+    ESPTracer = true,
+    ESPColor = Color3.fromRGB(255, 80, 80),
+    ESPTeamColor = Color3.fromRGB(80, 160, 255),
+    ESPNeutralColor = Color3.fromRGB(160, 160, 160),
+    RescanInterval = 0.5,
 }
 
 local espObjects = {}
@@ -43,7 +49,6 @@ local lastTrigger = 0
 local bhopInProgress = false
 local wasInAir = false
 
--- ================= TEAM =================
 local function getTeamState(plr)
     if plr == player then return "teammate" end
     local myTeam = player:GetAttribute("PDTeam")
@@ -53,7 +58,6 @@ local function getTeamState(plr)
     return "enemy"
 end
 
--- ================= ESP =================
 local function createESP(playerObj)
     if playerObj == player then return end
     local char = playerObj.Character
@@ -66,8 +70,8 @@ local function createESP(playerObj)
     local billboard = Instance.new("BillboardGui")
     billboard.Name = "FoxESP_" .. playerObj.Name
     billboard.Adornee = head
-    billboard.Size = UDim2.fromOffset(160, 60)
-    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.Size = UDim2.fromOffset(160, 50)
+    billboard.StudsOffset = Vector3.new(0, 3.2, 0)
     billboard.AlwaysOnTop = true
     billboard.MaxDistance = 1000
     billboard.Parent = head
@@ -77,9 +81,9 @@ local function createESP(playerObj)
     label.BackgroundTransparency = 1
     label.TextColor3 = Config.ESPColor
     label.Font = Enum.Font.GothamBold
-    label.TextSize = 13
+    label.TextSize = 12
     label.TextStrokeTransparency = 0.3
-    label.Text = playerObj.Name .. "\n[0%]"
+    label.Text = playerObj.Name
     label.Parent = billboard
 
     local box = Instance.new("BoxHandleAdornment")
@@ -87,12 +91,32 @@ local function createESP(playerObj)
     box.Adornee = hrp
     box.AlwaysOnTop = true
     box.ZIndex = 5
-    box.Size = Vector3.new(4, 5, 4)
+    box.Size = Vector3.new(4, 5.2, 4)
     box.Color3 = Config.ESPColor
     box.Transparency = 0.55
     box.Parent = hrp
 
-    espObjects[playerObj] = {billboard = billboard, label = label, box = box}
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "FoxChams_" .. playerObj.Name
+    highlight.Adornee = char
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.FillColor = Config.ESPColor
+    highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    highlight.FillTransparency = 0.55
+    highlight.OutlineTransparency = 0
+    highlight.Parent = char
+
+    local tracer = Instance.new("LineHandleAdornment")
+    tracer.Name = "FoxTracer_" .. playerObj.Name
+    tracer.Adornee = hrp
+    tracer.AlwaysOnTop = true
+    tracer.ZIndex = 6
+    tracer.Thickness = 1
+    tracer.Color3 = Config.ESPColor
+    tracer.Length = 1
+    tracer.Parent = hrp
+
+    espObjects[playerObj] = {billboard = billboard, label = label, box = box, highlight = highlight, tracer = tracer}
 end
 
 local function removeESP(playerObj)
@@ -100,6 +124,8 @@ local function removeESP(playerObj)
     if obj then
         if obj.billboard and obj.billboard.Parent then obj.billboard:Destroy() end
         if obj.box and obj.box.Parent then obj.box:Destroy() end
+        if obj.highlight and obj.highlight.Parent then obj.highlight:Destroy() end
+        if obj.tracer and obj.tracer.Parent then obj.tracer:Destroy() end
         espObjects[playerObj] = nil
     end
 end
@@ -109,7 +135,7 @@ local function clearAllESP()
 end
 
 local function updateESP()
-    if not Config.ESP then clearAllESP(); return end
+    if not Config.ESP and not Config.Chams then clearAllESP(); return end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= player then
             local char = plr.Character
@@ -119,14 +145,24 @@ local function updateESP()
                     if not espObjects[plr] then createESP(plr) end
                     local obj = espObjects[plr]
                     if obj then
-                        obj.label.Text = string.format("%s\n[%d%%]", plr.Name, math.floor(hum.Health / hum.MaxHealth * 100))
                         local state = Config.TeamCheck and getTeamState(plr) or "enemy"
                         local color
                         if state == "teammate" then color = Config.ESPTeamColor
                         elseif state == "neutral" then color = Config.ESPNeutralColor
                         else color = Config.ESPColor end
+
+                        obj.label.Text = string.format("%s\n[%d%%]", plr.Name, math.floor(hum.Health / hum.MaxHealth * 100))
                         obj.label.TextColor3 = color
+                        obj.box.Visible = Config.ESPBox
                         obj.box.Color3 = color
+                        if obj.highlight then
+                            obj.highlight.Enabled = Config.Chams
+                            obj.highlight.FillColor = color
+                        end
+                        if obj.tracer then
+                            obj.tracer.Visible = Config.ESPTracer
+                            obj.tracer.Color3 = color
+                        end
                     end
                 else
                     removeESP(plr)
@@ -138,7 +174,6 @@ local function updateESP()
     end
 end
 
--- ================= AIM =================
 local function isVisible(targetHead, origin)
     if not Config.WallCheck then return true end
     if not targetHead or not targetHead.Parent or not origin then return false end
@@ -227,7 +262,6 @@ local function doTrigger()
     VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
 end
 
--- ================= BHOP =================
 local function isSpaceDown()
     return UserInputService:IsKeyDown(Enum.KeyCode.Space)
 end
@@ -262,7 +296,6 @@ local function hookBhop(hum)
     end))
 end
 
--- ================= MAIN LOOP =================
 track(RunService.RenderStepped:Connect(function()
     updateESP()
 
@@ -281,7 +314,6 @@ track(RunService.RenderStepped:Connect(function()
     end
 end))
 
--- ================= GUI =================
 local function getTopParent()
     if type(gethui) == "function" then
         local ok, hui = pcall(gethui)
@@ -291,7 +323,7 @@ local function getTopParent()
 end
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "FoxPistolDuelsGUI"
+gui.Name = "FoxThunderUI"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -301,44 +333,57 @@ if not gui.Parent then gui.Parent = playerGui end
 
 local main = Instance.new("Frame")
 main.Name = "Main"
-main.Size = UDim2.fromOffset(340, 620)
-main.Position = UDim2.fromScale(0.04, 0.06)
-main.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+main.Size = UDim2.fromOffset(520, 560)
+main.Position = UDim2.new(0.5, -260, 0.5, -280)
+main.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
 main.BorderSizePixel = 0
 main.Active = true
 main.Draggable = true
 main.ZIndex = 1000
 main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 16)
 
 local mainStroke = Instance.new("UIStroke")
-mainStroke.Color = Color3.fromRGB(60, 60, 75)
-mainStroke.Thickness = 1
+mainStroke.Color = Color3.fromRGB(255, 120, 50)
+mainStroke.Thickness = 1.5
+mainStroke.Transparency = 0.4
 mainStroke.Parent = main
 
 local titleBar = Instance.new("Frame")
-titleBar.Size = UDim2.new(1, 0, 0, 38)
-titleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+titleBar.Size = UDim2.new(1, 0, 0, 46)
+titleBar.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
 titleBar.BorderSizePixel = 0
 titleBar.ZIndex = 1001
 titleBar.Parent = main
-Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 12)
+Instance.new("UICorner", titleBar).CornerRadius = UDim.new(0, 16)
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -180, 1, 0)
-title.Position = UDim2.fromOffset(14, 0)
+title.Size = UDim2.new(1, -140, 1, 0)
+title.Position = UDim2.fromOffset(18, 0)
 title.BackgroundTransparency = 1
-title.Text = "Fox · Pistol Duels v7"
-title.TextColor3 = Color3.fromRGB(255, 120, 50)
+title.Text = "⚡ Fox · Pistol Duels"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
 title.Font = Enum.Font.GothamBold
-title.TextSize = 14
+title.TextSize = 16
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.ZIndex = 1002
 title.Parent = titleBar
 
+local collapseBtn = Instance.new("TextButton")
+collapseBtn.Size = UDim2.fromOffset(28, 28)
+collapseBtn.Position = UDim2.new(1, -112, 0, 9)
+collapseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+collapseBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+collapseBtn.Text = "–"
+collapseBtn.Font = Enum.Font.GothamBold
+collapseBtn.TextSize = 16
+collapseBtn.ZIndex = 1002
+collapseBtn.Parent = titleBar
+Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 8)
+
 local unloadBtn = Instance.new("TextButton")
-unloadBtn.Size = UDim2.fromOffset(70, 28)
-unloadBtn.Position = UDim2.new(1, -116, 0, 5)
+unloadBtn.Size = UDim2.fromOffset(64, 28)
+unloadBtn.Position = UDim2.new(1, -78, 0, 9)
 unloadBtn.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
 unloadBtn.TextColor3 = Color3.fromRGB(255, 220, 220)
 unloadBtn.Text = "Unload"
@@ -346,51 +391,92 @@ unloadBtn.Font = Enum.Font.GothamBold
 unloadBtn.TextSize = 11
 unloadBtn.ZIndex = 1002
 unloadBtn.Parent = titleBar
-Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 8)
 
-local collapseBtn = Instance.new("TextButton")
-collapseBtn.Size = UDim2.fromOffset(28, 28)
-collapseBtn.Position = UDim2.new(1, -36, 0, 5)
-collapseBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
-collapseBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
-collapseBtn.Text = "–"
-collapseBtn.Font = Enum.Font.GothamBold
-collapseBtn.TextSize = 14
-collapseBtn.ZIndex = 1002
-collapseBtn.Parent = titleBar
-Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 6)
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(0, 360, 0, 34)
+tabBar.Position = UDim2.new(0.5, -180, 0, 56)
+tabBar.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+tabBar.BorderSizePixel = 0
+tabBar.ZIndex = 1001
+tabBar.Parent = main
+Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 10)
 
-local body = Instance.new("Frame")
-body.Name = "Body"
-body.Size = UDim2.new(1, -20, 1, -50)
-body.Position = UDim2.fromOffset(10, 44)
-body.BackgroundTransparency = 1
-body.ZIndex = 1001
-body.Parent = main
+local tabsContainer = Instance.new("Frame")
+tabsContainer.Size = UDim2.new(1, 0, 1, 0)
+tabsContainer.BackgroundTransparency = 1
+tabsContainer.ZIndex = 1002
+tabsContainer.Parent = tabBar
 
-local function makeCheck(labelText, posY, getter, setter)
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tabLayout.Padding = UDim.new(0, 4)
+tabLayout.Parent = tabsContainer
+
+local pages = {}
+local tabButtons = {}
+
+local function showTab(name)
+    for n, page in pairs(pages) do page.Visible = (n == name) end
+    for n, btn in pairs(tabButtons) do
+        btn.BackgroundColor3 = (n == name) and Color3.fromRGB(255, 120, 50) or Color3.fromRGB(40, 40, 52)
+        btn.TextColor3 = (n == name) and Color3.fromRGB(20, 20, 25) or Color3.fromRGB(200, 200, 210)
+    end
+end
+
+local content = Instance.new("ScrollingFrame")
+content.Size = UDim2.new(1, -40, 1, -120)
+content.Position = UDim2.fromOffset(20, 100)
+content.BackgroundTransparency = 1
+content.BorderSizePixel = 0
+content.ScrollBarThickness = 4
+content.CanvasSize = UDim2.new(0, 0, 0, 520)
+content.ZIndex = 1001
+content.Parent = main
+
+local function makeTab(name, label, pageHeight)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0, 110, 0, 28)
+    b.BackgroundColor3 = Color3.fromRGB(40, 40, 52)
+    b.TextColor3 = Color3.fromRGB(200, 200, 210)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.Text = label
+    b.ZIndex = 1003
+    b.Parent = tabsContainer
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+    b.MouseButton1Click:Connect(function() showTab(name) end)
+    tabButtons[name] = b
+
+    local page = Instance.new("Frame")
+    page.Name = name
+    page.Size = UDim2.new(1, 0, 0, pageHeight)
+    page.BackgroundTransparency = 1
+    page.ZIndex = 1002
+    page.Parent = content
+    pages[name] = page
+    return page
+end
+
+local aimPage = makeTab("Aim", "Aim", 520)
+local visualPage = makeTab("Visual", "Visual", 260)
+local miscPage = makeTab("Misc", "Misc", 260)
+
+local function makeToggle(parent, labelText, posY, getter, setter)
     local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 26)
+    row.Size = UDim2.new(1, 0, 0, 32)
     row.Position = UDim2.fromOffset(0, posY)
-    row.BackgroundTransparency = 1
+    row.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+    row.BorderSizePixel = 0
     row.ZIndex = 1002
-    row.Parent = body
-
-    local box = Instance.new("TextButton")
-    box.Size = UDim2.fromOffset(18, 18)
-    box.Position = UDim2.fromOffset(0, 4)
-    box.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
-    box.TextColor3 = Color3.fromRGB(255, 255, 255)
-    box.Text = ""
-    box.Font = Enum.Font.GothamBold
-    box.TextSize = 12
-    box.ZIndex = 1003
-    box.Parent = row
-    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+    row.Parent = parent
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -28, 1, 0)
-    lbl.Position = UDim2.fromOffset(26, 0)
+    lbl.Size = UDim2.new(1, -70, 1, 0)
+    lbl.Position = UDim2.fromOffset(12, 0)
     lbl.BackgroundTransparency = 1
     lbl.Text = labelText
     lbl.TextColor3 = Color3.fromRGB(220, 220, 230)
@@ -400,75 +486,113 @@ local function makeCheck(labelText, posY, getter, setter)
     lbl.ZIndex = 1003
     lbl.Parent = row
 
+    local switch = Instance.new("Frame")
+    switch.Size = UDim2.fromOffset(42, 20)
+    switch.Position = UDim2.new(1, -54, 0.5, -10)
+    switch.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
+    switch.BorderSizePixel = 0
+    switch.ZIndex = 1003
+    switch.Parent = row
+    Instance.new("UICorner", switch).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.fromOffset(16, 16)
+    knob.Position = UDim2.fromOffset(2, 2)
+    knob.BackgroundColor3 = Color3.fromRGB(200, 200, 210)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 1004
+    knob.Parent = switch
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
     local function refresh()
         local on = getter()
-        box.Text = on and "✓" or ""
-        box.BackgroundColor3 = on and Color3.fromRGB(120, 200, 120) or Color3.fromRGB(45, 45, 58)
+        TweenService:Create(switch, TweenInfo.new(0.15), {
+            BackgroundColor3 = on and Color3.fromRGB(255, 120, 50) or Color3.fromRGB(45, 45, 58)
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.15), {
+            Position = on and UDim2.fromOffset(24, 2) or UDim2.fromOffset(2, 2)
+        }):Play()
     end
-    box.MouseButton1Click:Connect(function()
+
+    local click = Instance.new("TextButton")
+    click.Size = UDim2.new(1, 0, 1, 0)
+    click.BackgroundTransparency = 1
+    click.Text = ""
+    click.ZIndex = 1005
+    click.Parent = row
+    click.MouseButton1Click:Connect(function()
         setter(not getter())
         refresh()
     end)
     refresh()
-    return refresh
+    return row
 end
 
-makeCheck("Silent Aim", 0, function() return Config.SilentAim end, function(v) Config.SilentAim = v end)
-makeCheck("ESP", 26, function() return Config.ESP end, function(v) Config.ESP = v; if not v then clearAllESP() end end)
-makeCheck("Always Aim (без E)", 52, function() return Config.AlwaysAim end, function(v) Config.AlwaysAim = v end)
-makeCheck("Wall Check", 78, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
-makeCheck("Team Check (PDTeam)", 104, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
-makeCheck("TriggerBot", 130, function() return Config.TriggerBot end, function(v) Config.TriggerBot = v end)
-makeCheck("Trigger Spread (full FOV)", 156, function() return Config.TriggerUseFullFov end, function(v) Config.TriggerUseFullFov = v end)
-makeCheck("Bhop (hold Space + C)", 182, function() return Config.AutoBhop end, function(v) Config.AutoBhop = v end)
+local function makeSlider(parent, labelText, posY, minV, maxV, getter, setter, fmt)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, 0, 0, 44)
+    holder.Position = UDim2.fromOffset(0, posY)
+    holder.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+    holder.BorderSizePixel = 0
+    holder.ZIndex = 1002
+    holder.Parent = parent
+    Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 8)
 
-local function makeSlider(labelText, posY, minV, maxV, getter, setter, fmt)
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, 0, 0, 16)
-    lbl.Position = UDim2.fromOffset(0, posY)
+    lbl.Size = UDim2.new(1, -20, 0, 16)
+    lbl.Position = UDim2.fromOffset(12, 4)
     lbl.BackgroundTransparency = 1
     lbl.Text = fmt(getter())
-    lbl.TextColor3 = Color3.fromRGB(180, 180, 190)
+    lbl.TextColor3 = Color3.fromRGB(200, 200, 210)
     lbl.Font = Enum.Font.Gotham
     lbl.TextSize = 11
     lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.ZIndex = 1002
-    lbl.Parent = body
+    lbl.ZIndex = 1003
+    lbl.Parent = holder
 
     local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, 0, 0, 6)
-    bar.Position = UDim2.fromOffset(0, posY + 18)
+    bar.Size = UDim2.new(1, -24, 0, 6)
+    bar.Position = UDim2.fromOffset(12, 28)
     bar.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
     bar.BorderSizePixel = 0
-    bar.ZIndex = 1002
-    bar.Parent = body
+    bar.ZIndex = 1003
+    bar.Parent = holder
     Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 3)
 
     local fill = Instance.new("Frame")
-    local rel0 = math.clamp((getter() - minV) / (maxV - minV), 0, 1)
-    fill.Size = UDim2.new(rel0, 0, 1, 0)
+    fill.Size = UDim2.new(0, 0, 1, 0)
     fill.BackgroundColor3 = Color3.fromRGB(255, 120, 50)
     fill.BorderSizePixel = 0
-    fill.ZIndex = 1003
+    fill.ZIndex = 1004
     fill.Parent = bar
     Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 3)
 
     local knob = Instance.new("TextButton")
     knob.Size = UDim2.fromOffset(14, 14)
-    knob.Position = UDim2.new(rel0, -7, 0, -4)
+    knob.Position = UDim2.fromOffset(0, -4)
     knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
     knob.Text = ""
-    knob.ZIndex = 1004
+    knob.ZIndex = 1005
     knob.Parent = bar
     Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function applyLayout()
+        local rel = math.clamp((getter() - minV) / (maxV - minV), 0, 1)
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        knob.Position = UDim2.new(rel, -7, 0, -4)
+    end
+
+    task.defer(function()
+        task.wait(0.1)
+        applyLayout()
+    end)
 
     local dragging = false
     local function update(x)
         local rel = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
         local val = minV + rel * (maxV - minV)
         setter(val)
-        fill.Size = UDim2.new(rel, 0, 1, 0)
-        knob.Position = UDim2.new(rel, -7, 0, -4)
+        applyLayout()
         lbl.Text = fmt(val)
     end
 
@@ -492,84 +616,119 @@ local function makeSlider(labelText, posY, minV, maxV, getter, setter, fmt)
             update(input.Position.X)
         end
     end)
+    return holder
 end
 
-makeSlider("FOV", 212, 30, 500, function() return Config.FOV end, function(v) Config.FOV = math.floor(v) end, function(v) return "FOV: " .. math.floor(v) end)
-makeSlider("Aim Smooth", 252, 0.02, 1.0, function() return Config.AimLerp end, function(v) Config.AimLerp = v end, function(v) return string.format("Aim Smooth: %.2f", v) end)
-makeSlider("Trigger FOV", 292, 10, 500, function() return Config.TriggerFOV end, function(v) Config.TriggerFOV = math.floor(v) end, function(v) return "Trigger FOV: " .. math.floor(v) end)
-makeSlider("Hit Chance", 332, 15, 100, function() return Config.HitChance end, function(v) Config.HitChance = math.floor(v) end, function(v) return "Hit Chance: " .. math.floor(v) .. "%" end)
-makeSlider("Trigger Delay", 372, 0.01, 0.50, function() return Config.TriggerDelay end, function(v) Config.TriggerDelay = v end, function(v) return string.format("Trigger Delay: %.2f", v) end)
+makeToggle(aimPage, "Silent Aim", 0, function() return Config.SilentAim end, function(v) Config.SilentAim = v end)
+makeToggle(aimPage, "Always Aim (no E)", 36, function() return Config.AlwaysAim end, function(v) Config.AlwaysAim = v end)
+makeToggle(aimPage, "Wall Check", 72, function() return Config.WallCheck end, function(v) Config.WallCheck = v end)
+makeToggle(aimPage, "Team Check (PDTeam)", 108, function() return Config.TeamCheck end, function(v) Config.TeamCheck = v end)
+makeToggle(aimPage, "TriggerBot", 144, function() return Config.TriggerBot end, function(v) Config.TriggerBot = v end)
+makeToggle(aimPage, "Trigger Spread", 180, function() return Config.TriggerUseFullFov end, function(v) Config.TriggerUseFullFov = v end)
 
--- Aim Part
+makeSlider(aimPage, "FOV", 216, 30, 500, function() return Config.FOV end, function(v) Config.FOV = math.floor(v) end, function(v) return "FOV: " .. math.floor(v) end)
+makeSlider(aimPage, "Aim Smooth", 264, 0.02, 1.0, function() return Config.AimLerp end, function(v) Config.AimLerp = v end, function(v) return string.format("Aim Smooth: %.2f", v) end)
+makeSlider(aimPage, "Trigger FOV", 312, 10, 500, function() return Config.TriggerFOV end, function(v) Config.TriggerFOV = math.floor(v) end, function(v) return "Trigger FOV: " .. math.floor(v) end)
+makeSlider(aimPage, "Hit Chance", 360, 15, 100, function() return Config.HitChance end, function(v) Config.HitChance = math.floor(v) end, function(v) return "Hit Chance: " .. math.floor(v) .. "%" end)
+
+makeToggle(visualPage, "ESP", 0, function() return Config.ESP end, function(v) Config.ESP = v; if not v then clearAllESP() end end)
+makeToggle(visualPage, "Chams (Highlight)", 36, function() return Config.Chams end, function(v) Config.Chams = v end)
+makeToggle(visualPage, "Box", 72, function() return Config.ESPBox end, function(v) Config.ESPBox = v end)
+makeToggle(visualPage, "Name + HP", 108, function() return Config.ESPName end, function(v) Config.ESPName = v end)
+makeToggle(visualPage, "Tracer", 144, function() return Config.ESPTracer end, function(v) Config.ESPTracer = v end)
+
+makeToggle(miscPage, "Bhop (hold Space + C)", 0, function() return Config.AutoBhop end, function(v) Config.AutoBhop = v end)
+makeSlider(miscPage, "Trigger Delay", 44, 0.01, 0.50, function() return Config.TriggerDelay end, function(v) Config.TriggerDelay = v end, function(v) return string.format("Trigger Delay: %.2f", v) end)
+makeSlider(miscPage, "Bhop Jump Hold", 92, 0.01, 0.10, function() return Config.BhopJumpHold end, function(v) Config.BhopJumpHold = v end, function(v) return string.format("Bhop Hold: %.2f", v) end)
+
+local partRow = Instance.new("Frame")
+partRow.Size = UDim2.new(1, 0, 0, 32)
+partRow.Position = UDim2.fromOffset(0, 140)
+partRow.BackgroundColor3 = Color3.fromRGB(26, 26, 34)
+partRow.BorderSizePixel = 0
+partRow.ZIndex = 1002
+partRow.Parent = miscPage
+Instance.new("UICorner", partRow).CornerRadius = UDim.new(0, 8)
+
 local partLabel = Instance.new("TextLabel")
-partLabel.Size = UDim2.new(1, 0, 0, 16)
-partLabel.Position = UDim2.fromOffset(0, 414)
+partLabel.Size = UDim2.new(1, -100, 1, 0)
+partLabel.Position = UDim2.fromOffset(12, 0)
 partLabel.BackgroundTransparency = 1
-partLabel.Text = "Aim Part: " .. Config.AimPart
-partLabel.TextColor3 = Color3.fromRGB(180, 180, 190)
+partLabel.Text = "Aim Part"
+partLabel.TextColor3 = Color3.fromRGB(220, 220, 230)
 partLabel.Font = Enum.Font.Gotham
-partLabel.TextSize = 11
+partLabel.TextSize = 12
 partLabel.TextXAlignment = Enum.TextXAlignment.Left
-partLabel.ZIndex = 1002
-partLabel.Parent = body
+partLabel.ZIndex = 1003
+partLabel.Parent = partRow
 
 local partBtn = Instance.new("TextButton")
-partBtn.Size = UDim2.new(1, 0, 0, 26)
-partBtn.Position = UDim2.fromOffset(0, 432)
+partBtn.Size = UDim2.fromOffset(76, 22)
+partBtn.Position = UDim2.new(1, -86, 0.5, -11)
 partBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
 partBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 partBtn.Font = Enum.Font.GothamBold
-partBtn.TextSize = 12
+partBtn.TextSize = 11
 partBtn.Text = Config.AimPart
 partBtn.ZIndex = 1003
-partBtn.Parent = body
+partBtn.Parent = partRow
 Instance.new("UICorner", partBtn).CornerRadius = UDim.new(0, 6)
 partBtn.MouseButton1Click:Connect(function()
     Config.AimPart = (Config.AimPart == "Head") and "HumanoidRootPart" or "Head"
     partBtn.Text = Config.AimPart
-    partLabel.Text = "Aim Part: " .. Config.AimPart
 end)
 
 local hint = Instance.new("TextLabel")
 hint.Size = UDim2.new(1, 0, 0, 36)
-hint.Position = UDim2.fromOffset(0, 468)
+hint.Position = UDim2.fromOffset(0, 180)
 hint.BackgroundTransparency = 1
-hint.Text = "PDTeam: enemy red / mate blue / lobby grey\nTrigger Spread · HitChance 15–100% · Bhop = hold Space"
+hint.Text = "Blue = team · grey = lobby · red = enemy\nTrigger Spread · HitChance 15–100% · Bhop = hold Space"
 hint.TextColor3 = Color3.fromRGB(140, 140, 150)
 hint.Font = Enum.Font.Gotham
 hint.TextSize = 10
 hint.TextWrapped = true
 hint.TextXAlignment = Enum.TextXAlignment.Left
 hint.ZIndex = 1002
-hint.Parent = body
+hint.Parent = miscPage
 
+local collapsed = false
 collapseBtn.MouseButton1Click:Connect(function()
-    body.Visible = not body.Visible
-    main.Size = body.Visible and UDim2.fromOffset(340, 620) or UDim2.fromOffset(340, 40)
-    collapseBtn.Text = body.Visible and "–" or "+"
+    collapsed = not collapsed
+    if collapsed then
+        main.Size = UDim2.fromOffset(520, 46)
+        tabBar.Visible = false
+        content.Visible = false
+        collapseBtn.Text = "+"
+    else
+        main.Size = UDim2.fromOffset(520, 560)
+        tabBar.Visible = true
+        content.Visible = true
+        collapseBtn.Text = "–"
+    end
 end)
 
--- ================= Unload =================
+showTab("Aim")
+
 unloadBtn.MouseButton1Click:Connect(function()
     pcall(clearAllESP)
     for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
     table.clear(Connections)
     Config.SilentAim = false
     Config.ESP = false
+    Config.Chams = false
     Config.TriggerBot = false
     Config.AutoBhop = false
     pcall(function() gui:Destroy() end)
     print("[Fox] unloaded")
 end)
 
--- ================= ESP rescan + hooks =================
 local function hookPlayerESP(plr)
     if plr == player then return end
     track(plr.CharacterAdded:Connect(function()
         task.wait(0.3)
-        if Config.ESP then createESP(plr) end
+        if Config.ESP or Config.Chams then createESP(plr) end
     end))
-    if plr.Character and Config.ESP then createESP(plr) end
+    if plr.Character and (Config.ESP or Config.Chams) then createESP(plr) end
 end
 
 for _, plr in ipairs(Players:GetPlayers()) do hookPlayerESP(plr) end
@@ -579,7 +738,7 @@ track(player.CharacterAdded:Connect(function()
     task.wait(1)
     clearAllESP()
     task.wait(1)
-    if Config.ESP then
+    if Config.ESP or Config.Chams then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= player then createESP(plr) end
         end
@@ -597,7 +756,7 @@ end
 task.spawn(function()
     while gui and gui.Parent do
         task.wait(Config.RescanInterval)
-        if Config.ESP then
+        if Config.ESP or Config.Chams then
             updateESP()
             for _, plr in ipairs(Players:GetPlayers()) do
                 if plr ~= player and not espObjects[plr] then
@@ -619,11 +778,11 @@ end))
 
 task.spawn(function()
     task.wait(2)
-    if Config.ESP then
+    if Config.ESP or Config.Chams then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= player then createESP(plr) end
         end
     end
 end)
 
-print("[Fox] Pistol Duels v7 loaded (PDTeam: enemy/teammate/neutral).")
+print("[Fox] Pistol Duels v8 loaded.")
